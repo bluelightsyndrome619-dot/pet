@@ -1214,7 +1214,7 @@ async function viewVisit(id, query) {
       "",
       f.explanation,
       "",
-      ...block("医師から伝えられた連絡/受診の目安", f.warning_signs),
+      ...(f.warning_signs?.length ? [`■ 医師から伝えられた連絡/受診の目安`, ...f.warning_signs.map((i) => `・${i}`), "（迷ったら、かかりつけの病院へご相談ください）", ""] : []),
       ...block("大事なこと", f.key_points),
       ...block("お薬", f.medicines.map((m) => `${m.name}：${[m.purpose, m.how_to_give].filter((x) => x && x !== "記載なし").join("。")}`)),
       ...block("おうちですること", f.home_care),
