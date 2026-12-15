@@ -965,7 +965,7 @@ async function viewVisit(id, query) {
         <p>${h(f.explanation)}</p>
         <div class="no-print" id="read-aloud"></div>
       </section>
-      ${f.warning_signs.length ? section({ icon: "⚠️", title: "こんな様子なら、早めに病院へ連絡", body: list(f.warning_signs), tone: "warn-card" }) : ""}
+      ${f.warning_signs.length ? section({ icon: "⚠️", title: "医師から伝えられた連絡/受診の目安", body: list(f.warning_signs), tone: "warn-card" }) : ""}
       ${section({ icon: "📌", title: "大事なこと", body: list(f.key_points) })}
       ${
         f.medicines.length
@@ -1049,7 +1049,7 @@ async function viewVisit(id, query) {
     const part = (t, items) => (items.length ? `${t}。${items.join("。")}。` : "");
     const text = [
       f.headline, f.explanation,
-      part("こんな様子なら、早めに病院へ連絡してください", f.warning_signs),
+      part("医師から伝えられた連絡/受診の目安", f.warning_signs),
       part("大事なこと", f.key_points),
       part("お薬", f.medicines.map((m) => `${m.name}、${m.how_to_give}`)),
       part("おうちですること", f.home_care),
@@ -1214,7 +1214,7 @@ async function viewVisit(id, query) {
       "",
       f.explanation,
       "",
-      ...block("こんな様子なら早めに病院へ連絡", f.warning_signs),
+      ...block("医師から伝えられた連絡/受診の目安", f.warning_signs),
       ...block("大事なこと", f.key_points),
       ...block("お薬", f.medicines.map((m) => `${m.name}：${[m.purpose, m.how_to_give].filter((x) => x && x !== "記載なし").join("。")}`)),
       ...block("おうちですること", f.home_care),
