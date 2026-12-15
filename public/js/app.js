@@ -965,7 +965,7 @@ async function viewVisit(id, query) {
         <p>${h(f.explanation)}</p>
         <div class="no-print" id="read-aloud"></div>
       </section>
-      ${f.warning_signs.length ? section({ icon: "⚠️", title: "医師から伝えられた連絡/受診の目安", body: list(f.warning_signs), tone: "warn-card" }) : ""}
+      ${f.warning_signs.length ? section({ icon: "⚠️", title: "医師から伝えられた連絡/受診の目安", body: `${list(f.warning_signs)}<p class="card-note">迷ったら、かかりつけの病院へご相談ください</p>`, tone: "warn-card" }) : ""}
       ${section({ icon: "📌", title: "大事なこと", body: list(f.key_points) })}
       ${
         f.medicines.length
