@@ -438,7 +438,7 @@ async function paintDashboard() {
 
     <div class="stats-columns">
       ${card("性別", bars(Object.entries(s.gender), { total: u.total }))}
-      ${card("年代", bars(Object.entries(s.ages), { total: u.total }), "生まれた年から、今年なる年齢で数えています（誕生日の前後で1歳ずれることがあります）。")}
+      ${card("年代（5歳刻み）", bars(Object.entries(s.ages), { total: u.total }), "生まれた年から、今年なる年齢で数えています（誕生日の前後で1歳ずれることがあります）。")}
       ${card("1人あたりのペットの数", bars(perUserEntries, { total: u.total }))}
       ${card("ペットの種類", bars(Object.entries(s.pets.species), { unit: "匹", total: s.pets.active }))}
     </div>
