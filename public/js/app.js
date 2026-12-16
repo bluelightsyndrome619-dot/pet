@@ -4,6 +4,7 @@ import { renderBackupReminder, runExport, markBackedUp, lastBackupText } from ".
 import { initPwa, renderInstallGuide } from "./pwa.js";
 import { initDaily, viewDaily, viewDays, viewReport, dailySectionHtml } from "./daily.js";
 import { initAdmin, viewAdmin } from "./admin.js";
+import * as account from "./account.js";
 import {
   h, $, $$, today, formatDate, formatShortDate, daysBetween, ageText, toast, confirmDialog, openSheet,
   showLoading, list, section,
@@ -79,6 +80,8 @@ function aiNotice() {
 }
 
 async function postJson(path, body) {
+  // ペットごとの課金にそなえ、まとめるペットがアカウントに登録されているかを先に確かめる
+  await account.ensurePet(body?.pet);
   let res;
   try {
     res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -86,6 +89,10 @@ async function postJson(path, body) {
     throw new Error("サーバーにつながりませんでした。電波のよいところで、もう一度お試しください。");
   }
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data.code === "login_required") {
+    await account.refresh(); // ログインが切れていたら、ログインの画面へ
+    throw new Error("ログインが切れました。もう一度ログインしてから、まとめてください（入力した内容は、この画面を閉じると消えます）。");
+  }
   if (!res.ok) throw new Error(data.error || "うまくいきませんでした。もう一度お試しください。");
   return data;
 }
@@ -112,7 +119,8 @@ function localDemoHistory(visits) {
   };
 }
 
-const petForAi = (p) => ({ name: p.name, species: p.species, breed: p.breed, birthday: p.birthday, note: p.note });
+// id はアカウントに登録したペットかを確かめるため（課金の単位）
+const petForAi = (p) => ({ id: p.id, name: p.name, species: p.species, breed: p.breed, birthday: p.birthday, note: p.note });
 
 // ============================================================
 // ルーター（# のあとで画面を切り替える）
@@ -148,7 +156,16 @@ async function render() {
 
   const { parts, query } = parseHash();
   try {
-    if (parts.length === 0) await viewHome();
+    // サーバーから開いたときは、ログインしてから使う（管理者の画面は別の合言葉で開く）
+    const open = ["login", "register", "admin"].includes(parts[0]);
+    if (aiStatus.server && !account.loggedIn() && !open) {
+      const next = location.hash && !/^#\/?$/.test(location.hash) ? location.hash : "";
+      account.viewLogin(new URLSearchParams(next ? { next } : {}));
+    } else if (parts[0] === "login" || parts[0] === "register") {
+      if (account.loggedIn()) go("#/");
+      else if (parts[0] === "login") account.viewLogin(query);
+      else account.viewRegister(query);
+    } else if (parts.length === 0) await viewHome();
     else if (parts[0] === "settings") await viewSettings();
     else if (parts[0] === "admin") await viewAdmin(query);
     else if (parts[0] === "pet" && parts[1] === "new") await viewPetForm(null);
@@ -233,6 +250,7 @@ async function viewHome() {
                      <span class="pet-name">${h(pet.name)}</span>
                      <span class="muted small">${h([pet.species, pet.breed, ageText(pet.birthday)].filter(Boolean).join("・"))}</span>
                      <span class="pet-meta">${count ? `受診 ${count}件 ・ 最後 ${formatShortDate(last.date)}` : "まだ記録がありません"}</span>
+                     ${account.petBadge(pet.id)}
                    </span>
                    <span class="go" aria-hidden="true">›</span>
                  </a>
@@ -250,12 +268,15 @@ async function viewHome() {
            </section>`
     }
 
+    ${await account.remotePetsHtml()}
+
     <a class="btn btn-primary btn-big" href="#/pet/new">
       <span class="btn-icon" aria-hidden="true">＋</span>
       <span>うちの子を登録する<span class="btn-sub">犬・猫・うさぎ・鳥など</span></span>
     </a>
 
-    <p class="privacy-note">🔒 記録と写真は、この端末のブラウザの中だけに保存されます（録音した声の扱いは「設定」のプライバシーをご覧ください）。機種変更の前は「設定」からバックアップしてください。</p>`;
+    <p class="privacy-note">🔒 記録と写真は、この端末のブラウザの中だけに保存されます。サーバーにあるのは、アカウントの情報と、ペットの名前・種類だけです（録音した声の扱いは「設定」のプライバシーをご覧ください）。機種変更の前は「設定」からバックアップしてください。</p>`;
+  account.bindRemotePets(app);
   renderBackupReminder($("#backup-slot"));
   renderInstallGuide($("#install-slot"), { dismissible: true });
 }
@@ -374,7 +395,7 @@ async function viewPetForm(id) {
       $("#name").focus();
       return;
     }
-    const saved = await store.savePet({
+    const next = {
       ...(pet || {}),
       id: pet?.id || store.newId(),
       name,
@@ -384,7 +405,22 @@ async function viewPetForm(id) {
       birthday: String(f.get("birthday") || ""),
       note: String(f.get("note") || "").trim(),
       avatar: avatarData,
-    });
+    };
+    // 新しいペットは、先にアカウントに登録する（ペットごとの課金の単位）。登録できなければ保存しない
+    if (!pet) {
+      const btn = e.target.querySelector("button.btn-primary");
+      btn.disabled = true;
+      try {
+        await account.registerPet(next);
+      } catch (err) {
+        btn.disabled = false;
+        $("#form-error").hidden = false;
+        $("#form-error").textContent = err.offline ? "ペットの登録は、電波のあるところでお願いします。" : err.message;
+        return;
+      }
+    }
+    const saved = await store.savePet(next);
+    if (pet) account.updatePet(saved);
     toast(pet ? "保存しました" : `${saved.name}を登録しました`);
     go(`#/pet/${saved.id}`);
   };
@@ -393,13 +429,18 @@ async function viewPetForm(id) {
     $("#delete-pet").onclick = async () => {
       const ok = await confirmDialog({
         title: `${pet.name}の記録をすべて消しますか？`,
-        message: "受診の記録・写真・受診歴のまとめもすべて消え、元にもどせません。",
+        message: "受診の記録・写真・受診歴のまとめもすべて消え、元にもどせません。アカウントの登録からも外れます。",
         ok: "すべて消す",
         danger: true,
       });
       if (!ok) return;
       await store.deletePet(pet.id);
-      toast("消しました");
+      try {
+        await account.unregisterPet(pet.id);
+        toast("消しました");
+      } catch {
+        toast("この端末から消しました。アカウントの登録は残っているため、電波のあるところで「設定 → アカウント」から外してください");
+      }
       go("#/");
     };
   }
@@ -415,8 +456,14 @@ async function viewPet(id) {
   const [visits, photos, dailyHtml] = await Promise.all([store.listVisits(id), store.listPhotos(id), dailySectionHtml(pet)]);
   document.title = `${pet.name} | MediKataru for pet`;
 
+  const locked = account.petInfo(id)?.usable === false;
   app.innerHTML = `
     ${back("#/", "うちの子の一覧にもどる")}
+    ${
+      locked
+        ? `<p class="notice">このペットは、無料で使えるペットの数をこえています。記録や写真はこれまでどおり使えますが、AIでまとめるには有料プラン（準備中）が必要です。</p>`
+        : ""
+    }
     <section class="profile card">
       ${avatar(pet, "avatar-xl")}
       <div class="profile-body">
@@ -1495,9 +1542,12 @@ async function viewSettings() {
   const info = await store.storageInfo();
   const mb = (n) => (n / 1024 / 1024).toFixed(1);
 
+  const accountHtml = await account.accountSectionHtml();
   app.innerHTML = `
     ${back("#/", "もどる")}
     <h1>設定</h1>
+
+    ${accountHtml ? section({ icon: "👤", title: "アカウント", body: `<div id="account-slot">${accountHtml}</div>` }) : ""}
 
     ${section({
       icon: "✨",
@@ -1537,15 +1587,17 @@ async function viewSettings() {
       title: "プライバシー",
       body: `<ul class="big-list">
           <li>記録と写真は、この端末の中だけに保存します。写真はサーバーにもAIにも送りません。</li>
+          <li>アカウントの情報（メールアドレス・パスワードのハッシュ・性別・生年月日・お住まいの都道府県）と、登録したペットの名前・種類は、このアプリのサーバーに保存します。パスワードは元にもどせない形で保存し、運営者も見られません。</li>
           <li>録音した声は、このアプリのサーバーやAIには送りません。ただし声を文字にするのはブラウザの音声入力の機能のため、ブラウザによっては、声がその提供元（Google・Apple など）のサーバーで処理されます。</li>
           <li>「まとめる」を押したときだけ、説明の文字と、受診歴・日々の経過のまとめでは記録や写真のメモ（文字）がAIに送られます。</li>
-          <li>AIが判断に迷った言葉と前後の短い文だけを、管理者（医師）が確認します。名前や病院名などは消して保存します。</li>
+          <li>AIが判断に迷った言葉と前後の短い文だけを、管理者（医師）が確認します。名前や病院名などは消して保存し、アカウントとは結びつけません。</li>
           <li>録音は、獣医師・スタッフの了承をもらってから行ってください。</li>
         </ul>`,
     })}
     <p class="muted small center">MediKataru for pet ・ これはAIによる下書きです。診断や治療の判断には使わず、必ず獣医師に確認してください。</p>
-    <p class="center"><a class="text-link small" href="#/admin">管理者の方へ（言い換えの確認）</a></p>`;
+    <p class="center"><a class="text-link small" href="#/admin">管理者の方へ（利用者の状況・言い換えの確認）</a></p>`;
 
+  account.bindAccountSection(app);
   renderInstallGuide($("#install-slot"));
   $("#export").onclick = async () => {
     if (await runExport()) $("#last-backup").textContent = lastBackupText();
@@ -1563,6 +1615,7 @@ async function viewSettings() {
     try {
       const r = await store.importAll(JSON.parse(await file.text()));
       markBackedUp(); // 読み込んだ記録は、そのファイルに残っている
+      await account.syncPets(); // 読み込んだペットをアカウントにも登録する
       toast(`読み込みました（ペット${r.pets}・受診${r.visits}・日々の記録${r.daily}日・写真${r.photos}）`);
       go("#/");
     } catch (err) {
@@ -1599,7 +1652,7 @@ function setupTextSize() {
 
 window.addEventListener("hashchange", render);
 // 電波がもどったら、AI が使えるかを確かめ直す
-window.addEventListener("online", () => loadStatus());
+window.addEventListener("online", () => loadStatus().then(checkLogin));
 window.addEventListener("offline", () => (aiStatus = { ...aiStatus, offline: true }));
 setupTextSize();
 initPwa();
@@ -1616,13 +1669,26 @@ initDaily({
   setCleanup: (fn) => (cleanup = fn),
 });
 initAdmin({ app, back, go, render });
+initAccount();
 startApp();
+
+function initAccount() {
+  account.initAccount({ app, back, go, render, serverMode: () => aiStatus.server });
+  // 電波がなくても記録を見られるよう、最後にログインしたアカウントで先に開く（サーバーの返事で確かめ直す）
+  if (aiStatus.server) account.useCached();
+}
+
+/** サーバーが起きたら、ログインが続いているかを確かめる */
+async function checkLogin() {
+  if (!aiStatus.server || aiStatus.offline) return;
+  await account.refresh();
+}
 
 // サーバー（Render の無料プラン）は、しばらく使われないと眠り、起きるまで30秒ほどかかる。
 // すぐに返事がないときは「30秒ほどお待ちください」の画面を出し、起きたら閉じる。
 // 記録と写真は端末の中にあるので、待たずに見ることもできる。
 async function startApp() {
-  const status = loadStatus(90000);
+  const status = loadStatus(90000).then(checkLogin);
   const quick = await Promise.race([status.then(() => true), new Promise((r) => setTimeout(() => r(false), 1500))]);
   if (quick) return render();
 

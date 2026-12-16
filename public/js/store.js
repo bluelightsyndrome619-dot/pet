@@ -1,4 +1,7 @@
 // データはこの端末のブラウザの中（IndexedDB）に保存する。サーバーには残らない
+// （サーバーにあるのは、アカウントと、ペットの名前・種類の台帳だけ。public/js/account.js）
+// ペットには ownerId（アカウントのID）を付け、ログイン中のアカウントのペットだけを見せる。
+// 同じ端末を家族で別々のアカウントで使っても、ほかの人のペットは一覧に出ない（端末の中の暗号化ではない）
 // - pets: ペットのプロフィール
 // - visits: 受診ごとの説明とまとめ
 // - photos: 皮膚・傷などの写真（画像そのものも保存）
@@ -64,10 +67,36 @@ const del = (store, key) => tx(store, "readwrite", (s) => done(s.delete(key)));
 const all = (store) => tx(store, "readonly", (s) => done(s.getAll()));
 const byIndex = (store, index, key) => tx(store, "readonly", (s) => done(s.index(index).getAll(key)));
 
+// ---------- ログイン中のアカウント ----------
+let owner = null; // null のとき（サーバーなしで開いたお試し）は、すべてのペットを見せる
+export const setOwner = (id) => {
+  owner = id || null;
+};
+const mine = (p) => Boolean(p) && (!owner || p.ownerId === owner);
+
+/** アカウントができる前に登録したペット（ownerId なし）を、このアカウントのものにする */
+export async function claimPets() {
+  if (!owner) return [];
+  const claimed = [];
+  for (const p of await all("pets")) {
+    if (!p.ownerId) claimed.push(await put("pets", { ...p, ownerId: owner }));
+  }
+  return claimed;
+}
+
 // ---------- ペット ----------
-export const listPets = async () => (await all("pets")).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-export const getPet = (id) => get("pets", id);
-export const savePet = (pet) => put("pets", { createdAt: new Date().toISOString(), ...pet, updatedAt: new Date().toISOString() });
+export const listPets = async () => (await all("pets")).filter(mine).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+export const getPet = async (id) => {
+  const p = await get("pets", id);
+  return mine(p) ? p : undefined;
+};
+export const savePet = (pet) =>
+  put("pets", { createdAt: new Date().toISOString(), ...pet, ...(owner ? { ownerId: owner } : {}), updatedAt: new Date().toISOString() });
+
+/** 退会したとき：このアカウントのペットの記録・写真を、この端末から消す */
+export async function deleteOwnerData() {
+  for (const p of await listPets()) await deletePet(p.id);
+}
 
 export async function deletePet(id) {
   for (const d of await listDaily(id)) await del("daily", d.id);
@@ -122,24 +151,30 @@ const blobToDataUrl = (blob) =>
     r.readAsDataURL(blob);
   });
 
+// ログイン中のアカウントのペットの記録だけを選ぶ
+async function ownedAll(store) {
+  const ids = new Set((await listPets()).map((p) => p.id));
+  return (await all(store)).filter((x) => ids.has(x.petId));
+}
+
 export async function exportAll() {
-  const photos = await all("photos");
+  const photos = await ownedAll("photos");
   return {
     app: "medikataru-for-pet",
     version: 2,
     exportedAt: new Date().toISOString(),
-    pets: await all("pets"),
-    visits: await all("visits"),
-    histories: await all("histories"),
-    daily: await all("daily"),
-    dailySummaries: await all("dailySummaries"),
+    pets: (await listPets()).map(({ ownerId, ...p }) => p), // ほかのアカウントでも読みこめるよう、持ち主は外す
+    visits: await ownedAll("visits"),
+    histories: await ownedAll("histories"),
+    daily: await ownedAll("daily"),
+    dailySummaries: await ownedAll("dailySummaries"),
     photos: await Promise.all(photos.map(async (p) => ({ ...p, blob: p.blob ? await blobToDataUrl(p.blob) : null }))),
   };
 }
 
 export async function importAll(data) {
   if (!data || data.app !== "medikataru-for-pet") throw new Error("MediKataru for pet のバックアップファイルではありません。");
-  for (const p of data.pets || []) await put("pets", p);
+  for (const p of data.pets || []) await put("pets", { ...p, ...(owner ? { ownerId: owner } : {}) });
   for (const v of data.visits || []) await put("visits", v);
   for (const h of data.histories || []) await put("histories", h);
   for (const d of data.daily || []) await put("daily", d);
@@ -153,7 +188,7 @@ export async function importAll(data) {
 
 // バックアップの声かけ用：記録の数と、いちばん古い記録の日時
 export async function dataSummary() {
-  const [visits, photos, daily] = await Promise.all([all("visits"), all("photos"), all("daily")]);
+  const [visits, photos, daily] = await Promise.all([ownedAll("visits"), ownedAll("photos"), ownedAll("daily")]);
   const firstAt = [...visits, ...photos, ...daily].map((x) => x.createdAt).filter(Boolean).sort()[0] || null;
   return { visits: visits.length, photos: photos.length, daily: daily.length, firstAt };
 }

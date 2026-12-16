@@ -16,3 +16,13 @@ services:
       # 作成時に Render の画面で入力する（このファイルには書かない）
       - key: ANTHROPIC_API_KEY
         sync: false
+      # アカウントを保存するため、公開先では必須（未設定だとサーバーが入れ替わるたびにアカウントが消える）
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      # 1アカウントで無料で登録できるペットの数。空なら無制限（課金を始める前）
+      - key: FREE_PETS_PER_ACCOUNT
+        sync: false
