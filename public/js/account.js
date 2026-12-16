@@ -2,7 +2,7 @@
 //
 // - ログインのしるしは、サーバーが JavaScript から読めない Cookie に入れる。ここでは持たない
 // - 電波がないときでも記録を見られるよう、最後にログインしたアカウントの ID とメールアドレスだけを
-//   この端末（localStorage）に覚えておく。性別・生年月日・都道府県は端末に残さない
+//   この端末（localStorage）に覚えておく。性別・生年・都道府県は端末に残さない
 // - ペットを登録・名前を変更・削除したら、サーバーの台帳にも伝える（台帳の1匹＝課金の1単位）
 
 import * as store from "./store.js";
@@ -283,6 +283,24 @@ function prefectureOptions(selected = "") {
   ).join("")}`;
 }
 
+/** 西暦の年に和暦を添える（例：1989年（平成元年）） */
+function warekiText(y) {
+  const eras = [["令和", 2019], ["平成", 1989], ["昭和", 1926], ["大正", 1912], ["明治", 1868]];
+  const [name, start] = eras.find(([, s]) => y >= s);
+  const n = y - start + 1;
+  return `${name}${n === 1 ? "元" : n}年`;
+}
+
+/** 生まれた年の選択肢（新しい年から順に） */
+function birthYearOptions(selected) {
+  const now = Number(today().slice(0, 4));
+  const sel = Number(selected) || 0;
+  const years = Array.from({ length: now - 1900 + 1 }, (_, i) => now - i);
+  return `<option value="">選んでください</option>${years
+    .map((y) => `<option value="${y}" ${y === sel ? "selected" : ""}>${y}年（${warekiText(y)}）</option>`)
+    .join("")}`;
+}
+
 function profileFields(u = {}, idp = "reg") {
   return `
     <fieldset class="tiles">
@@ -297,8 +315,8 @@ function profileFields(u = {}, idp = "reg") {
     </fieldset>
     <div class="grid-2">
       <div>
-        <label for="${idp}-birth">生年月日 <span class="req">必須</span></label>
-        <input id="${idp}-birth" name="birthDate" type="date" min="1900-01-01" max="${today()}" value="${h(u.birthDate || "")}" autocomplete="bday" required>
+        <label for="${idp}-birth">生まれた年 <span class="req">必須</span> <span class="hint">月日は聞きません</span></label>
+        <select id="${idp}-birth" name="birthYear" autocomplete="bday-year" required>${birthYearOptions(u.birthYear)}</select>
       </div>
       <div>
         <label for="${idp}-pref">お住まいの都道府県 <span class="req">必須</span></label>
@@ -309,7 +327,7 @@ function profileFields(u = {}, idp = "reg") {
 
 function readProfile(form) {
   const fd = new FormData(form);
-  return { gender: String(fd.get("gender") || ""), birthDate: String(fd.get("birthDate") || ""), prefecture: String(fd.get("prefecture") || "") };
+  return { gender: String(fd.get("gender") || ""), birthYear: String(fd.get("birthYear") || ""), prefecture: String(fd.get("prefecture") || "") };
 }
 
 function bindShowPassword(root = document) {
@@ -346,9 +364,9 @@ export function viewRegister(query) {
       <section class="card card-quiet stack-sm">
         <h2 class="section-title">お預かりする情報について</h2>
         <ul class="big-list small">
-          <li>メールアドレス・パスワード・性別・生年月日・お住まいの都道府県と、登録したペットの名前・種類を、このアプリのサーバーに保存します。</li>
+          <li>メールアドレス・パスワード・性別・生まれた年・お住まいの都道府県と、登録したペットの名前・種類を、このアプリのサーバーに保存します。</li>
           <li>パスワードは元にもどせない形（ハッシュ）にして保存し、運営者も見ることはできません。</li>
-          <li>性別・生年月日・都道府県は、利用者の数や傾向の集計（どのような方に使われているか）と、サービスの改善に使います。</li>
+          <li>性別・生まれた年・都道府県は、利用者の数や傾向の集計（どのような方に使われているか）と、サービスの改善に使います。</li>
           <li>ペットの名前・種類は、ペットごとのご利用（今後の有料プランを含む）の管理に使います。</li>
           <li>受診の説明・まとめ・日々の記録・写真は、これまでどおり、この端末の中だけに保存します。</li>
         </ul>
@@ -377,7 +395,7 @@ export function viewRegister(query) {
     if (password.length < 8) return fail("パスワードは8文字以上にしてください。", form.password);
     if (password !== form.password2.value) return fail("確認のためのパスワードが一致しません。", form.password2);
     if (!profile.gender) return fail("性別を選んでください。", $('input[name="gender"]', form));
-    if (!profile.birthDate) return fail("生年月日を入れてください。", form.birthDate);
+    if (!profile.birthYear) return fail("生まれた年を選んでください。", form.birthYear);
     if (!profile.prefecture) return fail("お住まいの都道府県を選んでください。", form.prefecture);
     if (!form.agreed.checked) return fail("お預かりする情報についての同意が必要です。", form.agreed);
     const btn = form.querySelector("button.btn-primary");
@@ -409,7 +427,7 @@ export async function accountSectionHtml() {
     <dl class="flag-dl">
       <div><dt>メールアドレス</dt><dd>${h(user.email)}</dd></div>
       <div><dt>性別</dt><dd>${h(user.gender)}</dd></div>
-      <div><dt>生年月日</dt><dd>${h(user.birthDate)}</dd></div>
+      <div><dt>生まれた年</dt><dd>${user.birthYear ? `${user.birthYear}年（${warekiText(user.birthYear)}）` : "—"}</dd></div>
       <div><dt>お住まい</dt><dd>${h(user.prefecture)}</dd></div>
     </dl>
     <h3 class="sub-title">登録しているペット</h3>

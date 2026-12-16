@@ -438,7 +438,7 @@ async function paintDashboard() {
 
     <div class="stats-columns">
       ${card("性別", bars(Object.entries(s.gender), { total: u.total }))}
-      ${card("年代", bars(Object.entries(s.ages), { total: u.total }), "生年月日から、今日の年齢で数えています。")}
+      ${card("年代", bars(Object.entries(s.ages), { total: u.total }), "生まれた年から、今年なる年齢で数えています（誕生日の前後で1歳ずれることがあります）。")}
       ${card("1人あたりのペットの数", bars(perUserEntries, { total: u.total }))}
       ${card("ペットの種類", bars(Object.entries(s.pets.species), { unit: "匹", total: s.pets.active }))}
     </div>
@@ -485,7 +485,7 @@ async function paintUsers(query) {
             .map(
               (u) => `<li><a class="user-card" href="#/admin?tab=users&id=${encodeURIComponent(u.id)}">
                 <span class="user-main"><b class="user-email">${h(u.email)}</b>
-                  <span class="muted small">${h(u.gender)} ・ ${u.age ?? "—"}歳 ・ ${h(u.prefecture)}</span></span>
+                  <span class="muted small">${h(u.gender)} ・ ${u.birthYear ? `${u.birthYear}年生まれ（${u.age}歳前後）` : "生年 —"} ・ ${h(u.prefecture)}</span></span>
                 <span class="user-meta small">
                   <span>ペット ${u.pets}匹${u.paidPets ? `（有料 ${u.paidPets}）` : ""}</span>
                   <span class="muted">登録 ${jstDate(u.createdAt)} ・ 最後 ${jstDate(u.lastSeenAt)}</span>
@@ -540,7 +540,7 @@ async function paintUser(id) {
       <h2 class="section-title user-email">${h(u.email)}</h2>
       <dl class="flag-dl">
         <div><dt>性別</dt><dd>${h(u.gender)}</dd></div>
-        <div><dt>生年月日</dt><dd>${h(u.birthDate)}（${u.age ?? "—"}歳）</dd></div>
+        <div><dt>生まれた年</dt><dd>${u.birthYear ? `${u.birthYear}年（今年 ${u.age}歳になる）` : "—"}</dd></div>
         <div><dt>都道府県</dt><dd>${h(u.prefecture)}</dd></div>
         <div><dt>登録</dt><dd>${jst(u.createdAt)}</dd></div>
         <div><dt>最後のログイン</dt><dd>${jst(u.lastLoginAt)}（${u.loginCount}回）</dd></div>
