@@ -3,11 +3,11 @@
 // - 電波があるときは、サーバーの最新の画面を使う（更新がすぐ届くように「ネットワーク優先」）
 // - ただしサーバーが眠っていて3秒たっても返事がないときは、保管しておいた画面ですぐ開く
 //   （裏では最新の画面の取り寄せを続け、次に開いたときに使う）
-// - AI の呼び出し（/api/）とほかのサイト（書体など）には手を出さない
+// - AI の呼び出し・ログイン（/api/）とほかのサイト（書体など）には手を出さない
 //
 // 画面のファイルを増やしたら PRECACHE に足し、VERSION を上げる
 
-const VERSION = "v9";
+const VERSION = "v10";
 const CACHE = `mkp-shell-${VERSION}`;
 const PRECACHE = [
   "/",
@@ -22,6 +22,7 @@ const PRECACHE = [
   "/js/pwa.js",
   "/js/daily.js",
   "/js/admin.js",
+  "/js/account.js",
   "/manifest.webmanifest",
   "/icons/icon.svg",
   "/icons/icon-192.png",
