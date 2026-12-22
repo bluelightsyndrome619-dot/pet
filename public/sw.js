@@ -7,7 +7,7 @@
 //
 // 画面のファイルを増やしたら PRECACHE に足し、VERSION を上げる
 
-const VERSION = "v12";
+const VERSION = "v13";
 const CACHE = `mkp-shell-${VERSION}`;
 const PRECACHE = [
   "/",
