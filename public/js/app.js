@@ -152,7 +152,6 @@ async function render() {
   cleanup = null;
   objectUrls.forEach((u) => URL.revokeObjectURL(u));
   objectUrls = [];
-  window.speechSynthesis?.cancel();
 
   const { parts, query } = parseHash();
   try {
@@ -1010,7 +1009,6 @@ async function viewVisit(id, query) {
       <section class="card headline-card">
         <p class="headline">${h(f.headline)}</p>
         <p>${h(f.explanation)}</p>
-        <div class="no-print" id="read-aloud"></div>
       </section>
       ${f.warning_signs.length ? section({ icon: "⚠️", title: "医師から伝えられた連絡/受診の目安", body: `${list(f.warning_signs)}<p class="card-note">迷ったら、かかりつけの病院へご相談ください</p>`, tone: "warn-card" }) : ""}
       ${section({ icon: "📌", title: "大事なこと", body: list(f.key_points) })}
@@ -1090,42 +1088,6 @@ async function viewVisit(id, query) {
       <button type="button" class="btn btn-danger-ghost" id="delete-visit">この記録を消す</button>
     </div>
 `;
-
-  // ---- 読み上げ ----
-  if ("speechSynthesis" in window) {
-    const part = (t, items) => (items.length ? `${t}。${items.join("。")}。` : "");
-    const text = [
-      f.headline, f.explanation,
-      part("医師から伝えられた連絡/受診の目安", f.warning_signs),
-      part("大事なこと", f.key_points),
-      part("お薬", f.medicines.map((m) => `${m.name}、${m.how_to_give}`)),
-      part("おうちですること", f.home_care),
-      part("これからの予定", f.next_schedule),
-    ].join("");
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "btn btn-wide";
-    const paint = (on) => {
-      btn.innerHTML = on ? "■ 読み上げを止める" : "🔊 声で読み上げる";
-      btn.classList.toggle("btn-danger", on);
-      btn.setAttribute("aria-pressed", String(on));
-    };
-    paint(false);
-    btn.onclick = () => {
-      if (speechSynthesis.speaking) {
-        speechSynthesis.cancel();
-        return paint(false);
-      }
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = "ja-JP";
-      u.rate = 0.9;
-      u.onend = u.onerror = () => paint(false);
-      speechSynthesis.cancel();
-      speechSynthesis.speak(u);
-      paint(true);
-    };
-    $("#read-aloud").append(btn);
-  }
 
   // ---- これまでの受診歴 ----
   let currentHistory = savedHistory;
