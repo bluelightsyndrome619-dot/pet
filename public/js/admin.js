@@ -83,7 +83,7 @@ export async function viewAdmin(query) {
         ["users", "利用者の一覧"],
         ["flags", `未確認の報告（${open}）`],
         ["glossary", "用語辞書"],
-        ["stats", "モデルごとの集計"],
+        ["stats", "過去の報告集計"],
         ["usage", "AIの利用量"],
         ["done", "確認済み"],
       ]
@@ -116,7 +116,7 @@ function paintLogin(message = "") {
     ${ctx.back("#/settings", "設定にもどる")}
     <h1>管理者の確認</h1>
     <form class="card stack" id="admin-login">
-      <p class="muted">利用者の状況と、AIが言い換えに迷ったところを確認する画面です。管理者の合言葉を入れてください。</p>
+      <p class="muted">利用者の状況と、用語辞書と過去の報告を確認する画面です。管理者の合言葉を入れてください。</p>
       <div>
         <label for="admin-key">合言葉</label>
         <input id="admin-key" type="password" autocomplete="current-password" required>
@@ -175,10 +175,10 @@ async function paintFlags(status) {
   const { flags } = await api(`/api/admin/flags?status=${status}`);
   const body = $("#admin-body");
   if (!flags.length) {
-    body.innerHTML = `<p class="notice">未確認の報告はありません。AIがまとめで迷ったところがあると、ここに自動で届きます。</p>`;
+    body.innerHTML = `<p class="notice">未確認の過去の報告はありません。プライバシー保護のため新しい報告の自動保存は停止しています。</p>`;
     return;
   }
-  body.innerHTML = `<p class="muted small">古い順に並んでいます。名前・病院名・電話番号などは「＊＊」に置き換えてあります。</p>${flags.map((f) => flagCard(f, { editable: true })).join("")}`;
+  body.innerHTML = `<p class="muted small">過去の報告です。名前・住所などが残っている可能性があるため、個人情報を用語辞書に登録しないでください。新しい報告の自動保存は停止しています。</p>${flags.map((f) => flagCard(f, { editable: true })).join("")}`;
   const done = (card, msg) => {
     card.remove();
     toast(msg);

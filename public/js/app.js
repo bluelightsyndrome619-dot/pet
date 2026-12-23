@@ -274,7 +274,7 @@ async function viewHome() {
       <span>うちの子を登録する<span class="btn-sub">犬・猫・うさぎ・鳥など</span></span>
     </a>
 
-    <p class="privacy-note">🔒 記録と写真は、この端末のブラウザの中だけに保存されます。サーバーにあるのは、アカウントの情報と、ペットの名前・種類だけです（録音した声の扱いは「設定」のプライバシーをご覧ください）。機種変更の前は「設定」からバックアップしてください。</p>`;
+    <p class="privacy-note">🔒 記録と写真は、この端末のブラウザの中だけに保存されます。サーバーではアカウントの情報と、ペットの名前・種類を管理します（音声・AI処理、その他の保存情報は「設定」のプライバシーをご覧ください）。機種変更の前は「設定」からバックアップしてください。</p>`;
   account.bindRemotePets(app);
   renderBackupReminder($("#backup-slot"));
   renderInstallGuide($("#install-slot"), { dismissible: true });
@@ -983,7 +983,12 @@ async function viewVisit(id, query) {
   document.title = `${visit.title} | ${pet.name}`;
 
   const f = visit.family;
-  const visitKey = visits.map((v) => `${v.id}:${v.createdAt}`).sort().join("|");
+  const historyPayload = {
+    pet: petForAi(pet),
+    visits: [...visits].reverse().map((v) => ({ date: v.date, clinic: v.clinic, scene: v.scene, title: v.title, record: v.record })),
+    photos: [...allPhotos].reverse().map((p) => ({ date: p.date, part: p.part, memo: p.memo })),
+  };
+  const dataKey = await store.summaryFingerprint(historyPayload);
 
   app.innerHTML = `
     ${back(`#/pet/${pet.id}`, `${pet.name}のページにもどる`)}
@@ -1094,7 +1099,7 @@ async function viewVisit(id, query) {
   function paintHistory() {
     if (!$("#history-body")) return; // 別の画面に移ったあと
     const r = currentHistory?.result;
-    const fresh = currentHistory && currentHistory.visitKey === visitKey && currentHistory.photoCount === allPhotos.length;
+    const fresh = currentHistory && currentHistory.dataKey === dataKey;
     const photosByPart = {};
     for (const p of [...allPhotos].reverse()) (photosByPart[p.part] ||= []).push(p);
 
@@ -1143,7 +1148,7 @@ async function viewVisit(id, query) {
         ${
           r
             ? `<p>${h(r.overview)}</p>
-               <p class="muted small">${fresh ? "最新の記録でまとめています" : "⚠ まとめた後に記録が増えました。まとめ直すと最新になります"}（${h(formatDate(currentHistory.updatedAt.slice(0, 10)))}作成）</p>`
+               <p class="muted small">${fresh ? "最新の記録でまとめています" : "⚠ まとめた後に記録が変わりました。まとめ直すと最新になります"}（${h(formatDate(currentHistory.updatedAt.slice(0, 10)))}作成）</p>`
             : `<p>受診の記録と写真のメモをもとに、AIが経過を1枚にまとめます。ほかの病院やペットシッターさんに見せるときにも使えます。</p>`
         }
         <div class="alert alert-error" role="alert" id="hist-error" hidden></div>
@@ -1182,20 +1187,14 @@ async function viewVisit(id, query) {
 `;
 
     $("#make-history").onclick = async () => {
-      const ordered = [...visits].reverse();
-      const payload = {
-        pet: petForAi(pet),
-        visits: ordered.map((v) => ({ date: v.date, clinic: v.clinic, scene: v.scene, title: v.title, record: v.record })),
-        photos: [...allPhotos].reverse().map((p) => ({ date: p.date, part: p.part, memo: p.memo })),
-      };
+      const payload = historyPayload;
       const hide = showLoading("これまでの受診歴をまとめています", `受診${visits.length}回分を読みこんでいます。<br>30秒から1分ほど、お待ちください。`);
       try {
         const out = aiStatus.server ? await postJson("/api/history-summary", payload) : localDemoHistory(visits);
         currentHistory = await store.saveHistory({
           petId: pet.id,
           result: out.result,
-          visitKey,
-          photoCount: allPhotos.length,
+          dataKey,
           updatedAt: new Date().toISOString(),
         });
         hide();
@@ -1239,6 +1238,7 @@ async function viewVisit(id, query) {
     }
     return [
       ...head,
+      ...(currentHistory.dataKey !== dataKey ? ["⚠ このAI要約は以前の記録に基づきます。最新の記録でまとめ直してください。", ""] : []),
       r.overview,
       "",
       ...block("注意点", r.cautions),
@@ -1551,8 +1551,8 @@ async function viewSettings() {
           <li>記録と写真は、この端末の中だけに保存します。写真はサーバーにもAIにも送りません。</li>
           <li>アカウントの情報（メールアドレス・パスワードのハッシュ・性別・生まれた年・お住まいの都道府県）と、登録したペットの名前・種類は、このアプリのサーバーに保存します。パスワードは元にもどせない形で保存し、運営者も見られません。</li>
           <li>録音した声は、このアプリのサーバーやAIには送りません。ただし声を文字にするのはブラウザの音声入力の機能のため、ブラウザによっては、声がその提供元（Google・Apple など）のサーバーで処理されます。</li>
-          <li>「まとめる」を押したときだけ、説明の文字と、受診歴・日々の経過のまとめでは記録や写真のメモ（文字）がAIに送られます。</li>
-          <li>AIが判断に迷った言葉と前後の短い文だけを、管理者（医師）が確認します。名前や病院名などは消して保存し、アカウントとは結びつけません。</li>
+          <li>「まとめる」を押したときだけ、説明の文字・入力した受診情報やペット情報、受診歴・日々の経過のまとめでは記録や写真のメモ（文字）などがAI処理のために送られます。</li>
+          <li>まとめに使った文章や、AIが迷った言葉・前後の文を、このアプリのサーバーに新たに保存することはありません。以前のバージョンの用語確認用の報告は残っている場合があります。用語辞書と個人に結びつかないAI利用量は管理します。</li>
           <li>録音は、獣医師・スタッフの了承をもらってから行ってください。</li>
         </ul>`,
     })}
@@ -1569,7 +1569,7 @@ async function viewSettings() {
     if (!file) return;
     const ok = await confirmDialog({
       title: "バックアップを読み込みますか？",
-      message: "同じ記録がある場合は、ファイルの内容で上書きされます。",
+      message: "このアカウントの同じ記録は、ファイルの内容で上書きされます。別アカウントの記録と重なる場合は読み込めません。",
       ok: "読み込む",
     });
     if (!ok) return;

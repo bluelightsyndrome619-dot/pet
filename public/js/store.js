@@ -172,18 +172,99 @@ export async function exportAll() {
   };
 }
 
+/** AIに渡すテキスト・数値の内容が変わったかを判定する。画像本体は含めない。 */
+export async function summaryFingerprint(value) {
+  const json = JSON.stringify(value);
+  if (!globalThis.crypto?.subtle) return `v2:${json}`;
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(json));
+  return "v2:" + [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export async function importAll(data) {
-  if (!data || data.app !== "medikataru-for-pet") throw new Error("MediKataru for pet のバックアップファイルではありません。");
-  for (const p of data.pets || []) await put("pets", { ...p, ...(owner ? { ownerId: owner } : {}) });
-  for (const v of data.visits || []) await put("visits", v);
-  for (const h of data.histories || []) await put("histories", h);
-  for (const d of data.daily || []) await put("daily", d);
-  for (const d of data.dailySummaries || []) await put("dailySummaries", d);
-  for (const p of data.photos || []) {
-    const blob = p.blob ? await (await fetch(p.blob)).blob() : null;
-    await put("photos", { ...p, blob });
+  if (!data || data.app !== "medikataru-for-pet" || ![1, 2].includes(data.version)) {
+    throw new Error("MediKataru for pet のバックアップファイルではありません。");
   }
-  return { pets: data.pets?.length || 0, visits: data.visits?.length || 0, photos: data.photos?.length || 0, daily: data.daily?.length || 0 };
+  const names = ["pets", "visits", "histories", "daily", "dailySummaries", "photos"];
+  const invalid = () => new Error("バックアップの内容に問題があります。元のファイルは変更されません。");
+  const conflict = () => new Error("この端末の別のアカウントの記録と重なっています。元のアカウント、または別のブラウザで読み込んでください。");
+  const validId = (id) => typeof id === "string" && /^[A-Za-z0-9_-]{4,64}$/.test(id);
+  const rows = {};
+  const importOwner = owner;
+  for (const name of names) {
+    const list = data[name] ?? [];
+    if (!Array.isArray(list) || list.some((v) => !v || typeof v !== "object" || Array.isArray(v))) throw invalid();
+    rows[name] = list.map((v) => ({ ...v }));
+  }
+  const petIds = new Set();
+  for (const p of rows.pets) {
+    if (!validId(p.id) || petIds.has(p.id) || typeof p.name !== "string" || typeof p.createdAt !== "string") throw invalid();
+    petIds.add(p.id);
+    delete p.ownerId; // ファイル中の持ち主を信用しない
+    if (importOwner) p.ownerId = importOwner;
+  }
+  for (const name of names.slice(1)) {
+    const keys = new Set();
+    for (const r of rows[name]) {
+      if (!petIds.has(r.petId)) throw invalid();
+      const key = name === "histories" || name === "dailySummaries" ? r.petId : r.id;
+      if (name === "daily") {
+        if (typeof r.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(r.date) || key !== dailyId(r.petId, r.date)) throw invalid();
+      } else if (!validId(key)) throw invalid();
+      if (keys.has(key)) throw invalid();
+      keys.add(key);
+      if (name === "photos") {
+        if (r.blob != null) {
+          // バックアップから外部URLに通信しない。書き出した画像 data URL だけを復元する。
+          if (typeof r.blob !== "string" || !/^data:image\/(?:jpeg|jpg|png|webp|gif|avif|heic|heif);base64,/i.test(r.blob)) throw invalid();
+          try {
+            const comma = r.blob.indexOf(",");
+            const mime = r.blob.slice(5, r.blob.indexOf(";"));
+            const bytes = Uint8Array.from(atob(r.blob.slice(comma + 1)), (c) => c.charCodeAt(0));
+            r.blob = new Blob([bytes], { type: mime });
+          } catch { throw invalid(); }
+        }
+      }
+    }
+  }
+  const db = await open();
+  // すべての確認と書き込みを同じトランザクションで行う。
+  // 別アカウントのペット・受診・写真等とIDが衝突すれば、1件も上書きしない。
+  const t = db.transaction(names, "readwrite");
+  const completed = new Promise((resolve, reject) => {
+    t.oncomplete = resolve;
+    t.onabort = () => reject(t.error || new Error("バックアップを読み込めませんでした。"));
+    t.onerror = () => reject(t.error);
+  });
+  completed.catch(() => {}); // 検証の途中で中断する場合も未処理拒否にしない
+  try {
+    if (owner !== importOwner) throw conflict();
+    const existing = new Map((await done(t.objectStore("pets").getAll())).map((p) => [p.id, p]));
+    for (const p of rows.pets) {
+      const old = existing.get(p.id);
+      if (old && (old.ownerId || null) !== importOwner) throw conflict();
+    }
+    for (const name of names.slice(1)) {
+      const os = t.objectStore(name);
+      for (const r of rows[name]) {
+        const key = name === "histories" || name === "dailySummaries" ? r.petId : r.id;
+        const old = await done(os.get(key));
+        // 子レコードが別のペットのIDと重なる場合も、上書きを拒否する
+        if (old && old.petId !== r.petId) throw conflict();
+        if (name === "photos" && r.visitId) {
+          const assigned = rows.visits.find((v) => v.id === r.visitId) || await done(t.objectStore("visits").get(r.visitId));
+          if (assigned && assigned.petId !== r.petId) throw conflict();
+        }
+      }
+    }
+    if (owner !== importOwner) throw conflict();
+    for (const name of names) for (const r of rows[name]) await done(t.objectStore(name).put(r));
+    await completed;
+  } catch (e) {
+    try { t.abort(); } catch { /* すでに中断している */ }
+    await completed.catch(() => {});
+    throw e;
+  }
+  return { pets: rows.pets.length, visits: rows.visits.length, photos: rows.photos.length, daily: rows.daily.length };
 }
 
 // バックアップの声かけ用：記録の数と、いちばん古い記録の日時

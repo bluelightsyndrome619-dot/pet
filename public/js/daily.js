@@ -45,8 +45,11 @@ export function isEmptyEntry(e) {
   );
 }
 
-const num = (v) => {
-  const n = parseFloat(String(v ?? "").replace(/[^\d.]/g, ""));
+export const num = (v) => {
+  const normalized = String(v ?? "").normalize("NFKC").trim();
+  // 不正な小数点・負数・区切り文字を削って別の値にしてはいけない。
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(normalized)) return null;
+  const n = Number(normalized);
   return Number.isFinite(n) ? n : null;
 };
 const round1 = (n) => Math.round(n * 10) / 10;
@@ -249,12 +252,14 @@ export async function viewDaily(petId, query) {
           icon: "⚖️",
           title: "体重",
           body: `<div class="unit-input"><input id="weight" name="weight" inputmode="decimal" autocomplete="off" placeholder="例：8.2" value="${h(entry.weight)}" aria-label="体重（kg）"><span>kg</span></div>
+            <p class="alert alert-error small" id="weight-warning" hidden>体重は数字と小数点（例：4.2）で入力してください。不正な値は集計しません。</p>
             ${prevWeight ? `<p class="hint">前回 ${num(prevWeight.weight)}kg（${formatShortDate(prevWeight.date)}）</p>` : ""}`,
         })}
         ${section({
           icon: "💧",
           title: "飲んだ水",
           body: `<div class="unit-input"><input id="water" name="water" inputmode="numeric" autocomplete="off" placeholder="例：350" value="${h(entry.water)}" aria-label="飲んだ水（ml）"><span>ml</span></div>
+            <p class="alert alert-error small" id="water-warning" hidden>飲んだ水は数字で入力してください。不正な値は集計しません。</p>
             <div class="row-actions"><button type="button" class="btn btn-sm" data-water="50">＋50</button><button type="button" class="btn btn-sm" data-water="100">＋100</button></div>
             <p class="hint">わからないときは空欄で大丈夫です</p>`,
         })}
@@ -330,6 +335,16 @@ export async function viewDaily(petId, query) {
       : `<p class="muted small">この日の写真はまだありません。</p>`;
   }
 
+  function paintNumberWarning() {
+    for (const id of ["weight", "water"]) {
+      const input = $("#" + id);
+      const invalid = input.value.trim() !== "" && num(input.value) === null;
+      input.setAttribute("aria-invalid", String(invalid));
+      $("#" + id + "-warning").hidden = !invalid;
+    }
+  }
+  paintNumberWarning();
+
   // ---- 保存（入力のたびに少し待ってから） ----
   let timer = null;
   let dirty = false;
@@ -337,6 +352,7 @@ export async function viewDaily(petId, query) {
     entry.diary = $("#diary").value;
     entry.weight = $("#weight").value.trim();
     entry.water = $("#water").value.trim();
+    paintNumberWarning();
     entry.stool.blood = $("#stool-blood").checked;
     for (const kind of ["foods", "supplements", "walks"]) {
       $$(`[data-row="${kind}"]`).forEach((row) => {
@@ -423,6 +439,10 @@ export async function viewDaily(petId, query) {
       entry[k].splice(Number(t.dataset.i), 1);
       paintRows(k);
     } else if (t.dataset.water) {
+      if (entry.water.trim() && num(entry.water) === null) {
+        $("#water").focus();
+        return;
+      }
       entry.water = String((num(entry.water) || 0) + Number(t.dataset.water));
       $("#water").value = entry.water;
     } else if (t.dataset.step) {
@@ -548,7 +568,39 @@ export async function viewReport(petId, query) {
   const inRange = days.filter((d) => d.date >= from && d.date <= to).sort((a, b) => a.date.localeCompare(b.date));
   const rangePhotos = photos.filter((p) => p.date >= from && p.date <= to && p.memo);
   const stats = computeStats(days, from, to, pet);
-  const dataKey = `${from}|${to}|${inRange.map((d) => d.updatedAt).join(",")}|${rangePhotos.length}`;
+  // 1日につき写真メモを全件集約。日記がない日の写真も送る。
+  const photoMemos = new Map();
+  for (const p of rangePhotos) {
+    if (!photoMemos.has(p.date)) photoMemos.set(p.date, []);
+    photoMemos.get(p.date).push(`${p.part}：${p.memo}`);
+  }
+  const payload = {
+    pet: ctx.petForAi(pet),
+    from,
+    to,
+    stats,
+    lastVisit: lastVisit
+      ? { date: lastVisit.date, title: lastVisit.title, diagnosis: lastVisit.record?.diagnosis, medications: lastVisit.record?.medications, next_visit: lastVisit.record?.next_visit }
+      : null,
+    days: inRange.map((d) => ({
+      date: d.date,
+      energy: d.energy || undefined,
+      appetite: d.appetite || undefined,
+      diary: d.diary || undefined,
+      foods: cleanRows(d.foods).length ? cleanRows(d.foods) : undefined,
+      supplements: cleanRows(d.supplements).length ? cleanRows(d.supplements) : undefined,
+      weight_kg: num(d.weight) ?? undefined,
+      water_ml: num(d.water) ?? undefined,
+      stool: d.stool?.state ? d.stool : undefined,
+      walks: isDog(pet) && cleanWalks(d.walks).length ? cleanWalks(d.walks) : undefined,
+      photo_memos: photoMemos.get(d.date) || [],
+    })),
+  };
+  const diaryDates = new Set(inRange.map((d) => d.date));
+  for (const [date, memos] of photoMemos) if (!diaryDates.has(date)) payload.days.push({ date, photo_memos: memos });
+  payload.days.sort((a, b) => a.date.localeCompare(b.date));
+  const dataKey = await store.summaryFingerprint(payload);
+  const invalidMeasurements = inRange.filter((d) => [d.weight, d.water].some((v) => String(v ?? "").trim() && num(v) === null));
   const current = saved && saved.from === from && saved.to === to ? saved : null;
   const fresh = current && current.dataKey === dataKey;
   const weights = inRange.filter((d) => num(d.weight) !== null).map((d) => ({ date: d.date, kg: num(d.weight) }));
@@ -588,16 +640,17 @@ export async function viewReport(petId, query) {
         : `<p class="notice">この期間の記録がありません。期間を変えるか、「今日の記録をつける」から記録してください。</p>`,
     })}
 
+    ${invalidMeasurements.length ? `<p class="notice">⚠ 数値の形式が正しくないため集計していない日があります：${h(invalidMeasurements.map((d) => formatShortDate(d.date)).join("、"))}。日々の記録で確認してください。</p>` : ""}
     ${weights.length >= 2 ? section({ icon: "⚖️", title: "体重の変化", body: weightChart(weights, { id: "wc-report" }) }) : ""}
 
     <section class="card headline-card no-print">
       ${
         current
-          ? `<p class="muted small">${fresh ? "この期間の最新の記録でまとめています" : "⚠ まとめた後に記録が変わりました。まとめ直すと最新になります"}（${formatDate(current.updatedAt.slice(0, 10))}作成）</p>`
-          : `<p>この期間の記録（${inRange.length}日分）と写真のメモをもとに、AIが受診用のまとめを作ります。</p>`
+          ? `<p id="report-freshness" class="muted small">${fresh ? "この期間の最新の記録でまとめています" : "⚠ まとめた後に記録が変わりました。まとめ直すと最新になります"}（${formatDate(current.updatedAt.slice(0, 10))}作成）</p>`
+          : `<p id="report-freshness">この期間の記録と写真のメモ（計${payload.days.length}日分）をもとに、AIが受診用のまとめを作ります。</p>`
       }
       <div class="alert alert-error" role="alert" id="rep-error" hidden></div>
-      <button type="button" class="btn ${current && fresh ? "" : "btn-primary"} btn-wide" id="make-report" ${inRange.length ? "" : "disabled"}>
+      <button type="button" class="btn ${current && fresh ? "" : "btn-primary"} btn-wide" id="make-report" ${payload.days.length ? "" : "disabled"}>
         ✨ ${current ? "最新の記録でまとめ直す" : "AIでまとめる"}
       </button>
     </section>
@@ -609,7 +662,9 @@ export async function viewReport(petId, query) {
 
   function paintResult(sum) {
     const r = sum.result;
+    const stale = sum.dataKey !== dataKey;
     $("#report-body").innerHTML = `
+      ${stale ? `<p class="notice">⚠ このAI要約は以前の記録に基づきます。最新の記録でまとめ直してください。</p>` : ""}
       <section class="card headline-card"><p class="headline">${h(r.overview)}</p></section>
       ${r.events.length ? section({ icon: "🗓", title: "伝えたいできごと", body: `<ol class="timeline timeline-plain">${r.events.map((e) => `<li><span class="tl-date">${h(e.date)}</span><span>${h(e.event)}</span></li>`).join("")}</ol>`, tone: "warn-card" }) : ""}
       <section class="card section-card">
@@ -630,6 +685,8 @@ export async function viewReport(petId, query) {
       "",
       r.overview,
       "",
+      ...(stale ? ["⚠ このAI要約は以前の記録に基づきます。以下の数値は現在の記録です。再要約してください。", ""] : []),
+      ...(invalidMeasurements.length ? ["⚠ 数値の形式が正しくない記録は集計していません。", ""] : []),
       "■ 記録の数字",
       ...statRows.map(([k, v]) => `・${k}：${v}`),
       "",
@@ -670,35 +727,7 @@ export async function viewReport(petId, query) {
   if (current) paintResult(current);
 
   $("#make-report").onclick = async () => {
-    const payload = {
-      pet: ctx.petForAi(pet),
-      from,
-      to,
-      stats,
-      lastVisit: lastVisit
-        ? { date: lastVisit.date, title: lastVisit.title, diagnosis: lastVisit.record?.diagnosis, medications: lastVisit.record?.medications, next_visit: lastVisit.record?.next_visit }
-        : null,
-      days: inRange.map((d) => ({
-        date: d.date,
-        energy: d.energy || undefined,
-        appetite: d.appetite || undefined,
-        diary: d.diary || undefined,
-        foods: cleanRows(d.foods).length ? cleanRows(d.foods) : undefined,
-        supplements: cleanRows(d.supplements).length ? cleanRows(d.supplements) : undefined,
-        weight_kg: num(d.weight) ?? undefined,
-        water_ml: num(d.water) ?? undefined,
-        stool: d.stool?.state ? d.stool : undefined,
-        walks: isDog(pet) && cleanWalks(d.walks).length ? cleanWalks(d.walks) : undefined,
-        photo_memos: rangePhotos.filter((p) => p.date === d.date).map((p) => `${p.part}：${p.memo}`),
-      })),
-    };
-    // 写真のメモだけの日も入れる
-    for (const p of rangePhotos) {
-      if (!payload.days.some((d) => d.date === p.date)) payload.days.push({ date: p.date, photo_memos: [`${p.part}：${p.memo}`] });
-    }
-    payload.days.sort((a, b) => a.date.localeCompare(b.date));
-
-    const hide = showLoading("日々の経過をまとめています", `${inRange.length}日分の記録を読みこんでいます。<br>30秒から1分ほど、お待ちください。`);
+    const hide = showLoading("日々の経過をまとめています", `${payload.days.length}日分の記録を読みこんでいます。<br>30秒から1分ほど、お待ちください。`);
     $("#rep-error").hidden = true;
     try {
       const st = ctx.aiStatus();
@@ -709,6 +738,7 @@ export async function viewReport(petId, query) {
       });
       hide();
       paintResult(sum);
+      $("#report-freshness").textContent = `この期間の最新の記録でまとめています（${formatDate(sum.updatedAt.slice(0, 10))}作成）`;
       $("#make-report").textContent = "✨ 最新の記録でまとめ直す";
       $("#make-report").classList.remove("btn-primary");
       $("#report-body").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -737,11 +767,12 @@ function localDemo(days) {
 export async function dailySectionHtml(pet) {
   const days = await store.listDaily(pet.id);
   const recent = days.slice(0, 4);
+  const hasPhotoMemos = (await store.listPhotos(pet.id)).some((p) => p.memo);
   return `
     <section class="block">
       <div class="spread">
         <h2 class="list-heading">日々の記録 <span class="muted small">（${days.length}日）</span></h2>
-        ${days.length ? `<a class="text-link" href="#/pet/${pet.id}/days">すべて見る ›</a>` : ""}
+        ${days.length || hasPhotoMemos ? `<a class="text-link" href="#/pet/${pet.id}/days">すべて見る ›</a>` : ""}
       </div>
       ${
         recent.length
@@ -760,7 +791,8 @@ export async function dailySectionHtml(pet) {
               <span><b>日々の経過をまとめる（受診用）</b><br><span class="muted small">次の受診で獣医師に見せられます</span></span>
               <span class="go" aria-hidden="true">›</span>
             </a>`
-          : `<p class="muted">ごはん・体重・うんち${isDog(pet) ? "・散歩" : ""}・日記などを毎日（気づいたときだけでも）残しておくと、次の受診でAIがまとめて獣医師に見せられます。</p>`
+          : `<p class="muted">ごはん・体重・うんち${isDog(pet) ? "・散歩" : ""}・日記などを毎日（気づいたときだけでも）残しておくと、次の受診でAIがまとめて獣医師に見せられます。</p>
+              ${hasPhotoMemos ? `<a class="history-banner" href="#/pet/${pet.id}/report"><span class="history-banner-icon" aria-hidden="true">✨</span><span><b>写真のメモから日々の経過をまとめる（受診用）</b></span><span class="go" aria-hidden="true">›</span></a>` : ""}`
       }
     </section>`;
 }
