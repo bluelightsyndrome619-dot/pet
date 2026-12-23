@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "test": "node --test test/*.test.js",
     "check": "node --check server.js && node --check lib/ai.js && node --check lib/schemas.js && node --check lib/feedback.js && node --check lib/db.js && node --check lib/accounts.js && for f in public/js/*.js public/sw.js; do node --check \"$f\" || exit 1; done"
   },
   "engines": {
