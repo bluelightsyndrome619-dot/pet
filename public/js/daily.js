@@ -77,7 +77,11 @@ export function computeStats(days, from, to, pet) {
   const stoolDays = {};
   for (const d of inRange) if (d.stool?.state) stoolDays[d.stool.state] = (stoolDays[d.stool.state] || 0) + 1;
   const walkDays = inRange.filter((d) => cleanWalks(d.walks).length);
-  const latestWith = (key) => [...inRange].reverse().find((d) => cleanRows(d[key]).length);
+  // 最後に入力された内容はその日の記録。空欄や記録のない日は継続・中止を意味しない。
+  const lastRecorded = (key) => {
+    const day = [...inRange].reverse().find((d) => cleanRows(d[key]).length);
+    return day ? { date: day.date, items: cleanRows(day[key]).map((r) => [r.name, r.amount].filter(Boolean).join(" ")) } : null;
+  };
   return {
     periodDays: (daysBetween(from, to) ?? 0) + 1,
     recordedDays: inRange.length,
@@ -92,9 +96,17 @@ export function computeStats(days, from, to, pet) {
     walks: isDog(pet) && walkDays.length
       ? { days: walkDays.length, avgTimesPerDay: round1(walkDays.reduce((s, d) => s + cleanWalks(d.walks).length, 0) / walkDays.length), avgMinutesPerDay: Math.round(walkDays.reduce((s, d) => s + walkMinutes(d), 0) / walkDays.length) }
       : null,
-    currentFoods: cleanRows(latestWith("foods")?.foods).map((r) => [r.name, r.amount].filter(Boolean).join(" ")),
-    currentSupplements: cleanRows(latestWith("supplements")?.supplements).map((r) => [r.name, r.amount].filter(Boolean).join(" ")),
+    lastRecordedFoods: lastRecorded("foods"),
+    lastRecordedSupplements: lastRecorded("supplements"),
   };
+}
+
+// 画面・印刷・共有文で同じ表示を使う。現状の確定ではなく、期間内の最終記録。
+export function recordedFoodAndMedicineRows(stats) {
+  return [
+    stats.lastRecordedFoods && ["最後に記録したごはん", `${formatDate(stats.lastRecordedFoods.date)}：${stats.lastRecordedFoods.items.join("、")}（現在の内容は要確認）`],
+    stats.lastRecordedSupplements && ["最後に記録したサプリ・お薬", `${formatDate(stats.lastRecordedSupplements.date)}：${stats.lastRecordedSupplements.items.join("、")}（現在の服用状況は要確認）`],
+  ].filter(Boolean);
 }
 
 // ---------- 体重のグラフ（1本の線。数値の一覧もつける） ----------
@@ -614,8 +626,7 @@ export async function viewReport(petId, query) {
     stats.lowEnergyDays.length && ["元気がない日", `${stats.lowEnergyDays.length}日`],
     stats.lowAppetiteDays.length && ["食べ残した日", `${stats.lowAppetiteDays.length}日`],
     stats.walks && ["散歩", `平均 ${stats.walks.avgTimesPerDay}回・${stats.walks.avgMinutesPerDay}分/日`],
-    stats.currentFoods.length && ["今のごはん", stats.currentFoods.join("、")],
-    stats.currentSupplements.length && ["サプリ・お薬", stats.currentSupplements.join("、")],
+    ...recordedFoodAndMedicineRows(stats),
   ].filter(Boolean);
 
   ctx.app.innerHTML = `
