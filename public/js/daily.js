@@ -41,7 +41,7 @@ export function isEmptyEntry(e) {
   return (
     !e.energy && !e.appetite && !(e.diary || "").trim() && !cleanRows(e.foods).length && !cleanRows(e.supplements).length &&
     !String(e.weight || "").trim() && !String(e.water || "").trim() &&
-    !e.stool?.state && !String(e.stool?.count || "").trim() && !e.stool?.blood && !cleanWalks(e.walks).length
+    !e.stool?.state && !String(e.stool?.count ?? "").trim() && !e.stool?.blood && !cleanWalks(e.walks).length
   );
 }
 
@@ -52,6 +52,21 @@ export const num = (v) => {
   const n = Number(normalized);
   return Number.isFinite(n) ? n : null;
 };
+// 形状・回数・血や粘液は独立した観察。未入力を0回や「なし」に置き換えない。
+export function recordedStool(stool) {
+  if (!stool) return undefined;
+  const state = typeof stool.state === "string" ? stool.state.trim() : "";
+  const count = num(stool.count);
+  const validCount = count !== null && Number.isSafeInteger(count);
+  const blood = stool.blood === true;
+  if (!state && !validCount && !blood) return undefined;
+  return { ...(state ? { state } : {}), ...(validCount ? { count } : {}), ...(blood ? { blood: true } : {}) };
+}
+
+function stoolDetails(stool) {
+  return [stool.state, stool.count !== undefined ? `${stool.count}回` : "", stool.blood ? "血や粘液" : ""].filter(Boolean).join("・");
+}
+
 const round1 = (n) => Math.round(n * 10) / 10;
 const walkMinutes = (e) => cleanWalks(e.walks).reduce((s, w) => s + (num(w.minutes) || 0), 0);
 
@@ -62,7 +77,8 @@ function entryBadges(e, pet) {
   if (e.appetite) b.push(`食欲：${e.appetite}`);
   if (num(e.weight) !== null) b.push(`⚖ ${num(e.weight)}kg`);
   if (num(e.water) !== null) b.push(`💧 ${num(e.water)}ml`);
-  if (e.stool?.state) b.push(`💩 ${e.stool.state}${num(e.stool.count) ? `×${num(e.stool.count)}` : ""}${e.stool.blood ? "（血・粘液）" : ""}`);
+  const stool = recordedStool(e.stool);
+  if (stool) b.push(`💩 ${stoolDetails(stool)}`);
   if (isDog(pet) && cleanWalks(e.walks).length) b.push(`🐕 ${cleanWalks(e.walks).length}回・${walkMinutes(e)}分`);
   return b;
 }
@@ -99,6 +115,24 @@ export function computeStats(days, from, to, pet) {
     lastRecordedFoods: lastRecorded("foods"),
     lastRecordedSupplements: lastRecorded("supplements"),
   };
+}
+
+// 形状を入力しない日も、記録された回数と血や粘液を日付つきで残す。
+export function recordedStoolRows(stats, inRange) {
+  const counts = [];
+  const flagged = [];
+  for (const day of inRange) {
+    const stool = recordedStool(day.stool);
+    if (!stool) continue;
+    if (stool.count !== undefined) counts.push(`${day.date}：${stool.count}回`);
+    if (stool.blood) flagged.push(day.date);
+  }
+  const shapes = Object.entries(stats.stoolDays).map(([k, v]) => `${k} ${v}日`);
+  return [
+    shapes.length && ["うんちの状態", shapes.join("・")],
+    counts.length && ["うんちの回数", counts.join("、")],
+    flagged.length && ["血や粘液", `${flagged.length}日（${flagged.join("、")}）`],
+  ].filter(Boolean);
 }
 
 // 画面・印刷・共有文で同じ表示を使う。現状の確定ではなく、期間内の最終記録。
@@ -603,7 +637,7 @@ export async function viewReport(petId, query) {
       supplements: cleanRows(d.supplements).length ? cleanRows(d.supplements) : undefined,
       weight_kg: num(d.weight) ?? undefined,
       water_ml: num(d.water) ?? undefined,
-      stool: d.stool?.state ? d.stool : undefined,
+      stool: recordedStool(d.stool),
       walks: isDog(pet) && cleanWalks(d.walks).length ? cleanWalks(d.walks) : undefined,
       photo_memos: photoMemos.get(d.date) || [],
     })),
@@ -622,7 +656,7 @@ export async function viewReport(petId, query) {
     ["記録した日", `${stats.recordedDays}日 / ${stats.periodDays}日`],
     stats.weight && ["体重", `${stats.weight.first.kg}kg → ${stats.weight.last.kg}kg（${stats.weight.change > 0 ? "+" : ""}${stats.weight.change}kg）`],
     stats.water && ["飲んだ水", `平均 ${stats.water.avg}ml/日（${stats.water.min}〜${stats.water.max}ml・${stats.water.days}日分）`],
-    Object.keys(stats.stoolDays).length && ["うんち", Object.entries(stats.stoolDays).map(([k, v]) => `${k} ${v}日`).join("・") + (stats.bloodDays.length ? `・血や粘液 ${stats.bloodDays.length}日` : "")],
+    ...recordedStoolRows(stats, inRange),
     stats.lowEnergyDays.length && ["元気がない日", `${stats.lowEnergyDays.length}日`],
     stats.lowAppetiteDays.length && ["食べ残した日", `${stats.lowAppetiteDays.length}日`],
     stats.walks && ["散歩", `平均 ${stats.walks.avgTimesPerDay}回・${stats.walks.avgMinutesPerDay}分/日`],

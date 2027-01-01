@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { num, computeStats, recordedFoodAndMedicineRows } from "../public/js/daily.js";
+import { num, computeStats, recordedFoodAndMedicineRows, recordedStool, recordedStoolRows, isEmptyEntry } from "../public/js/daily.js";
 import { summaryFingerprint } from "../public/js/store.js";
 
 test("clinical number parsing never coerces malformed text", () => {
@@ -37,6 +37,40 @@ test("sparse food and medication logs retain their latest recorded dates, not cu
   // Existing saved summaries generated with the old stats will be flagged stale.
   const { lastRecordedFoods, lastRecordedSupplements, ...sameStats } = stats;
   assert.notEqual(await summaryFingerprint({ stats }), await summaryFingerprint({ stats: { ...sameStats, currentFoods: lastRecordedFoods.items, currentSupplements: lastRecordedSupplements.items } }));
+});
+
+test("partial stool observations retain dates, explicit zero, and the combined checkbox", async () => {
+  const days = [
+    { date: "2026-12-20", stool: { state: "", count: "", blood: true } },
+    { date: "2026-12-21", stool: { state: "", count: "2", blood: false } },
+    { date: "2026-12-22", stool: { state: "下痢", count: "3", blood: true } },
+    { date: "2026-12-23", stool: { state: "", count: "0", blood: false } },
+    { date: "2026-12-24", stool: { state: "", count: "", blood: false }, diary: "記録のみ" },
+    { date: "2026-12-25", stool: { state: "ふつう", count: "", blood: false } },
+  ];
+  const partial = days.slice(0, 2);
+  const partialStats = computeStats(partial, "2026-12-20", "2026-12-21", { species: "猫" });
+  assert.deepEqual(partialStats.stoolDays, {});
+  assert.deepEqual(recordedStoolRows(partialStats, partial), [
+    ["うんちの回数", "2026-12-21：2回"],
+    ["血や粘液", "1日（2026-12-20）"],
+  ]);
+  const stats = computeStats(days, "2026-12-20", "2026-12-25", { species: "猫" });
+  assert.deepEqual(recordedStoolRows(stats, days), [
+    ["うんちの状態", "下痢 1日・ふつう 1日"],
+    ["うんちの回数", "2026-12-21：2回、2026-12-22：3回、2026-12-23：0回"],
+    ["血や粘液", "2日（2026-12-20、2026-12-22）"],
+  ]);
+  assert.deepEqual(days.map(d => recordedStool(d.stool)), [
+    { blood: true }, { count: 2 }, { state: "下痢", count: 3, blood: true }, { count: 0 }, undefined, { state: "ふつう" },
+  ]);
+  assert.equal(recordedStool({ count: "2.5" }), undefined);
+  assert.equal(recordedStool({ count: "4,2" }), undefined);
+  assert.equal(isEmptyEntry({ stool: { count: 0 } }), false);
+  assert.equal(isEmptyEntry({ stool: { count: "", blood: false } }), true);
+  const oldPayload = { days: [{ date: days[0].date }] };
+  const newPayload = { days: [{ date: days[0].date, stool: recordedStool(days[0].stool) }] };
+  assert.notEqual(await summaryFingerprint(oldPayload), await summaryFingerprint(newPayload));
 });
 
 test("summary content fingerprint changes when a photo memo changes", async () => {
@@ -73,6 +107,10 @@ test("AI response with legacy review flags does not persist them", async () => {
       assert.match(input.system, /空欄や無記録から継続・中止を判断せず/);
       assert.match(input.messages[0].content, /"lastRecordedSupplements":\{"date":"2026-12-21","items":\["架空薬A"\]\}/);
       assert.match(input.messages[0].content, /架空薬Aは中止/);
+      assert.match(input.system, /形状が未入力でも/);
+      assert.match(input.system, /血か粘液かは区別できません/);
+      assert.match(input.messages[0].content, /"stool":\s*\{\s*"blood": true/);
+      assert.match(input.messages[0].content, /"stool":\s*\{\s*"count": 2/);
     }
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ id: "msg_local", type: "message", role: "assistant", model: ai.MODEL,
@@ -95,6 +133,10 @@ test("AI response with legacy review flags does not persist them", async () => {
       { date: "2026-12-21", supplements: [{ name: "架空薬A" }] },
       { date: "2026-12-24", diary: "架空薬Aは中止" },
     ];
+    dailyDays.push(
+      { date: "2026-12-25", stool: recordedStool({ blood: true }) },
+      { date: "2026-12-26", stool: recordedStool({ count: "2" }) },
+    );
     const dailyStats = computeStats(dailyDays, "2026-12-21", "2026-12-27", { species: "猫" });
     const dailyOut = await ai.summarizeDaily({ pet: { name: "テスト", species: "猫" }, from: "2026-12-21", to: "2026-12-27", stats: dailyStats, days: dailyDays });
     assert.ok(dailyOut.result.food_supplements);
